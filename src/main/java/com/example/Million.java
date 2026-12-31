@@ -11,7 +11,12 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.toasts.Toast;
+import net.minecraft.client.gui.components.toasts.ToastManager;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.resources.Identifier;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.advancements.AdvancementsScreen;
@@ -57,6 +62,7 @@ public class Million implements ClientModInitializer {
     static boolean vanilla;
     private int[] known;
     private int ticks;
+    private AchToast toast;
 
     static void build() {
         if (!BRANCHES.isEmpty()) return;
@@ -193,6 +199,7 @@ public class Million implements ClientModInitializer {
             if (mc.player == null || mc.getConnection() == null) {
                 if (known != null) save();
                 lastYaw = Float.NaN;
+                toast = null;
                 known = null;
                 ticks = 0;
                 vanilla = false;
@@ -205,13 +212,13 @@ public class Million implements ClientModInitializer {
             }
             look(mc);
             ticks++;
-            if (ticks % 20 == 0) {
+            if (ticks % 20 == 15) {
                 build();
                 updatePixels(mc);
             }
             if (ticks % 200 == 0) save();
-            if (ticks % 100 == 1) requestStats(mc);
-            if (ticks % 100 == 41) announce(mc);
+            if (ticks % 20 == 1) requestStats(mc);
+            if (ticks % 20 == 16) announce(mc);
         });
     }
 
@@ -224,18 +231,64 @@ public class Million implements ClientModInitializer {
         int[] now = new int[BRANCHES.size()];
         int gained = 0;
         String last = null;
+        ItemStack lastIcon = ItemStack.EMPTY;
         for (int i = 0; i < now.length; i++) {
             Branch b = BRANCHES.get(i);
             now[i] = done(b, value(mc, b), size(i));
             if (known != null && now[i] > known[i]) {
                 gained += now[i] - known[i];
+                lastIcon = b.icon();
                 last = b.action() + ": " + b.name().getString() + (b.kind() == YAW || b.kind() == PITCH ? " (углов: " + now[i] + ")" : " ×" + need(b, now[i]));
             }
         }
         known = now;
         if (last != null) {
-            mc.player.displayClientMessage(Component.literal(
-                "§6Достижение: §e" + last + (gained > 1 ? " §7(и ещё " + (gained - 1) + ")" : "")), false);
+            String title = gained > 1 ? "Достижения: +" + gained : "Достижение получено!";
+            // одно окно обновляется, чтобы не копилась очередь
+            if (toast == null || toast.visibility == Toast.Visibility.HIDE) {
+                toast = new AchToast();
+                mc.getToastManager().addToast(toast);
+            }
+            toast.show(title, last, lastIcon);
+        }
+    }
+
+    static class AchToast implements Toast {
+        private static final Identifier BACKGROUND = Identifier.withDefaultNamespace("toast/advancement");
+        Visibility visibility = Visibility.SHOW;
+        private String title, text;
+        private ItemStack icon;
+        private boolean fresh;
+        private long since;
+
+        void show(String title, String text, ItemStack icon) {
+            this.title = title;
+            this.text = text;
+            this.icon = icon;
+            fresh = true;
+        }
+
+        @Override
+        public Visibility getWantedVisibility() {
+            return visibility;
+        }
+
+        @Override
+        public void update(ToastManager manager, long time) {
+            if (fresh) {
+                since = time;
+                fresh = false;
+            }
+            visibility = time - since > 5000 * manager.getNotificationDisplayTimeMultiplier()
+                ? Visibility.HIDE : Visibility.SHOW;
+        }
+
+        @Override
+        public void render(GuiGraphics g, Font font, long time) {
+            g.blitSprite(RenderPipelines.GUI_TEXTURED, BACKGROUND, 0, 0, width(), height());
+            g.drawString(font, title, 30, 7, 0xFFFFFF00, false);
+            g.drawString(font, font.plainSubstrByWidth(text, width() - 34), 30, 18, 0xFFFFFFFF, false);
+            g.renderFakeItem(icon, 8, 8);
         }
     }
 
@@ -291,7 +344,7 @@ public class Million implements ClientModInitializer {
         @Override
         public boolean mouseScrolled(double mx, double my, double sx, double sy) {
             double old = zoom;
-            zoom = Math.max(0.2, Math.min(3, zoom * (sy > 0 ? 1.2 : 1 / 1.2)));
+            zoom = Math.max(0.3, Math.min(3, zoom * (sy > 0 ? 1.2 : 1 / 1.2)));
             camX += mx / old - mx / zoom;
             camY += my / old - my / zoom;
             return true;
@@ -325,31 +378,50 @@ public class Million implements ClientModInitializer {
             // рисуем только то, что видно на экране
             int from = Math.max(0, (int) (camX / GAP) - 1);
             int to = Math.min(BRANCHES.size(), (int) (right / GAP) + 2);
+            boolean detailed = zoom >= 0.7;   // издалека рисуем только полосы
+            int top = (int) Math.max(FIRST, camY + 40 / zoom);
             for (int i = from; i < to; i++) {
                 Branch b = BRANCHES.get(i);
                 int max = size(i);
                 if (max == 0) continue;
                 int x = i * GAP;
-                int value = value(minecraft, b);
-                int got = done(b, value, max);
-                g.fill(x, 140, x + 2, FIRST + (max - 1) * GAP, 0xFF505050);
-                if (got > 0 && b.kind() != YAW && b.kind() != PITCH) g.fill(x, 140, x + 2, FIRST + (got - 1) * GAP, 0xFFFFC020);
-                int first = Math.max(0, (int) ((camY - FIRST) / GAP) - 1);
-                int end = Math.min(max, (int) ((bottom - FIRST) / GAP) + 2);
-                for (int n = first; n < end; n++) {
-                    int y = FIRST + n * GAP;
-                    boolean mine = has(b, n, got);
-                    node(g, b.icon(), x, y, mine);
-                    if (over(wx, wy, x, y)) {
-                        String goal = b.kind() == YAW ? "Угол: " + n + "°"
-                            : b.kind() == PITCH ? "Наклон: " + (n - 90) + "°"
-                            : "Нужно: " + need(b, n + 1) + ", у вас: " + value;
-                        tip = List.of(
-                            Component.literal(b.action() + ": ").append(b.name()),
-                            Component.literal(goal),
-                            Component.literal(mine ? "§aПолучено" : "§7Не получено"));
+                int got = done(b, value(minecraft, b), max);
+                boolean flags = b.kind() == YAW || b.kind() == PITCH;
+                int endY = FIRST + (max - 1) * GAP;
+                int lineEnd = (int) Math.min(endY, bottom + GAP);
+                if (lineEnd > 140) {
+                    g.fill(x, 140, x + 2, lineEnd, 0xFF505050);
+                    if (got > 0 && !flags) {
+                        int gotEnd = Math.min(lineEnd, FIRST + (got - 1) * GAP);
+                        if (gotEnd > 140) g.fill(x, 140, x + 2, gotEnd, 0xFFFFC020);
                     }
                 }
+                if (detailed) {
+                    int first = Math.max(0, (int) ((camY - FIRST) / GAP) - 1);
+                    int end = Math.min(max, (int) ((bottom - FIRST) / GAP) + 2);
+                    for (int n = first; n < end; n++) {
+                        int y = FIRST + n * GAP;
+                        g.fill(x - 8, y - 9, x + 10, y + 9, has(b, n, got) ? 0xFFFFC020 : 0xFF707070);
+                    }
+                }
+                // одна иконка на цепочку, всегда у верхнего края
+                if (zoom >= 0.55 && top <= endY && top < bottom) node(g, b.icon(), x, top, got > 0);
+            }
+
+            // подсказка считается по положению мыши, без перебора узлов
+            int i = (int) Math.floor((wx + GAP / 2.0) / GAP);
+            int n = (int) Math.floor((wy - FIRST + GAP / 2.0) / GAP);
+            if (i >= 0 && i < BRANCHES.size() && n >= 0 && n < size(i)) {
+                Branch b = BRANCHES.get(i);
+                int value = value(minecraft, b);
+                boolean mine = has(b, n, done(b, value, size(i)));
+                String goal = b.kind() == YAW ? "Угол: " + n + "°"
+                    : b.kind() == PITCH ? "Наклон: " + (n - 90) + "°"
+                    : "Нужно: " + need(b, n + 1) + ", у вас: " + value;
+                tip = List.of(
+                    Component.literal(b.action() + ": ").append(b.name()),
+                    Component.literal(goal),
+                    Component.literal(mine ? "§aПолучено" : "§7Не получено"));
             }
             g.pose().popMatrix();
 
