@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "million",
+  "version": "${version}",
+  "name": "Million Achievements",
+  "description": "1 000 000 достижений",
+  "environment": "*",
+  "entrypoints": { "main": ["com.example.Million"] },
+  "depends": { "fabricloader": ">=0.18.0", "minecraft": "1.21.11", "java": ">=21", "fabric-api": "*" }
+}
